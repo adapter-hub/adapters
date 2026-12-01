@@ -70,28 +70,21 @@ class WhisperAdapterModel(
         output_hidden_states=None,
         return_dict=None,
         head=None,
+        labels=None,
         **kwargs,
     ):
         r"""
-        labels (:obj:`torch.LongTensor` of shape :obj:`(batch_size,)`, `optional`):
-            Labels for computing the sequence classification/regression loss. Indices should be in :obj:`[0, ...,
-            config.num_labels - 1]`. If :obj:`config.num_labels > 1` a classification loss is computed (Cross-Entropy).
+        labels (:obj:`torch.LongTensor` of shape :obj:`(batch_size, target_sequence_length)`, `optional`):
+            Target token IDs for the sequence-to-sequence language modeling loss. The loss ignores positions set to -100.
         """
         return_dict = return_dict if return_dict is not None else self.config.use_return_dict
 
-        if "labels" in kwargs:
+        if labels is not None:
             use_cache = False
             if decoder_input_ids is None and decoder_inputs_embeds is None:
                 decoder_input_ids = shift_tokens_right(
-                    kwargs["labels"], self.config.pad_token_id, self.config.decoder_start_token_id
+                    labels, self.config.pad_token_id, self.config.decoder_start_token_id
                 )
-
-        # Future TODO:
-        # the seq2seqtrainer has the parameter `predict_with_generate`
-        # If set to True, we get the following error:
-        # transformers\generation\utils.py", line 1130, in _validate_model_kwargs">
-        # raise ValueError(ValueError: The following model_kwargs are not used by the model: ['labels']
-        # This is because we do not specify labels as parameter in the forward method
 
         outputs = self.model(
             input_features=input_features,
@@ -114,6 +107,7 @@ class WhisperAdapterModel(
             outputs,
             head_name=head,
             attention_mask=attention_mask,
+            labels=labels,
             return_dict=return_dict,
             get_cls_from_eos_tokens=True,
             # `get_cls_from_eos_tokens` requires passing eos mask
