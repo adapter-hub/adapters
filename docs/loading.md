@@ -95,6 +95,56 @@ To load the adapter using a custom name, we can use the `load_as` parameter.
 
 - Finally, `set_active` will directly activate the loaded adapter for usage in each model forward pass. Otherwise, you have to manually activate the adapter via `set_active_adapters()`.
 
+## Exchanging adapter weights in memory
+
+For federated training, `AdapterLoader.save_to_state_dict()` returns the tensors for one named adapter and its configuration.
+For example, Flower clients can exchange float32 LoRA weights as a list of NumPy arrays.
+Start each client from the same base checkpoint and add the same adapter once, before the first round:
+
+```python
+from adapters import AutoAdapterModel
+
+checkpoint = "bert-base-uncased"
+sender = AutoAdapterModel.from_pretrained(checkpoint)
+receiver = AutoAdapterModel.from_pretrained(checkpoint)
+for model in (sender, receiver):
+    model.add_adapter("task", config="lora")
+```
+
+Use the same key order on every client so that each array corresponds to the same parameter.
+Copy the outgoing arrays so that further local training preserves the snapshot for this round.
+
+```python
+import torch
+from adapters.loading import AdapterLoader
+
+
+def get_parameters(model):
+    weights, _ = AdapterLoader(model).save_to_state_dict("task")
+    return [weights[key].cpu().numpy().copy() for key in sorted(weights)]
+
+
+def set_parameters(model, parameters):
+    loader = AdapterLoader(model)
+    weights, _ = loader.save_to_state_dict("task")
+    if len(parameters) != len(weights):
+        raise ValueError("Expected one array per adapter tensor")
+
+    received = {}
+    for key, array in zip(sorted(weights), parameters):
+        if array.shape != weights[key].shape:
+            raise ValueError(f"Unexpected shape for {key}: {array.shape}")
+        received[key] = torch.from_numpy(array)
+    loader.load_from_state_dict(received, "task")
+
+
+# After local training, send these arrays to the server for aggregation.
+parameters = get_parameters(sender)
+# On a receiving client, use the same setter for the arrays returned by the server.
+set_parameters(receiver, parameters)
+receiver.set_active_adapters("task")
+```
+
 ## Saving and loading adapter compositions
 
 In addition to saving and loading individual adapters, you can also save, load and share entire [compositions of adapters](adapter_composition.md) with a single line of code.
