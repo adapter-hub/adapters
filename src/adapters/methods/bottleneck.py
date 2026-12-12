@@ -50,6 +50,7 @@ class BottleneckState(NamedTuple):
 
 class BottleneckLayer(ComposableAdapterLayerBase, nn.Module):
     adapter_modules_name = "adapters"
+    supports_identity_branches = True
     supported_compositions = [Stack, Fuse, Split, Parallel, BatchSplit, Average]
 
     def __init__(self, location_key: str, is_layer_hooked: bool = False):
@@ -192,8 +193,8 @@ class BottleneckLayer(ComposableAdapterLayerBase, nn.Module):
     def vslice(self, state: BottleneckState, slice_obj: slice) -> BottleneckState:
         return BottleneckState(
             state.hidden_states[slice_obj],
-            state.input_tensor[slice_obj],
-            state.adapter_residual[slice_obj],
+            state.input_tensor[slice_obj] if state.input_tensor is not None else None,
+            state.adapter_residual[slice_obj] if state.adapter_residual is not None else None,
             state.layer_norm,
             (state.bottleneck_up[slice_obj] if state.bottleneck_up is not None else None),
             state.last,
@@ -216,8 +217,8 @@ class BottleneckLayer(ComposableAdapterLayerBase, nn.Module):
     def repeat(self, state: BottleneckState, channels: int) -> BottleneckState:
         return BottleneckState(
             state.hidden_states.repeat(channels, 1, 1),
-            state.input_tensor.repeat(channels, 1, 1),
-            state.adapter_residual.repeat(channels, 1, 1),
+            state.input_tensor.repeat(channels, 1, 1) if state.input_tensor is not None else None,
+            state.adapter_residual.repeat(channels, 1, 1) if state.adapter_residual is not None else None,
             state.layer_norm,
             (state.bottleneck_up.repeat(channels, 1, 1) if state.bottleneck_up is not None else None),
             state.last,
@@ -364,10 +365,14 @@ class BottleneckLayer(ComposableAdapterLayerBase, nn.Module):
             # Replicate in both directions as residual might be larger (e.g. GPT-J)
             (hidden_states,) = adjust_tensors_for_parallel(residual_input, hidden_states)
         adapter_setup = self.get_active_setup()
+        state = BottleneckState(hidden_states, residual_input, residual_input, layer_norm)
+        return self._compose_branch_outputs(adapter_setup, state, self._forward_branch)
+
+    def _forward_branch(self, adapter_setup, state):
+        hidden_states, residual_input, _, layer_norm, _, _ = state
         if adapter_setup is not None:
             input_hidden_states = hidden_states
 
-            state = BottleneckState(hidden_states, residual_input, residual_input, layer_norm)
             state = self.compose(adapter_setup, state)
             hidden_states, residual_input, _, _, _, last = state
 

@@ -202,6 +202,14 @@ model.add_adapter("l")
 model.active_adapters = ac.BatchSplit("i", "k", "l", batch_sizes=[2, 1, 2])
 
 ```
+
+For a batch containing examples with and without adapters, use `None` for the base-model branch.
+For example, `ac.BatchSplit(None, "k", batch_sizes=[2, 1])` runs the first two examples through the base model
+and the third through adapter `k`. Identity branches are supported in the outermost `BatchSplit` or `Parallel`
+block alongside named bottleneck adapters, LoRA or (IA)³ on layers supporting composition.
+Prefix tuning requires compatible attention masks for branches with different prefix lengths and currently supports
+named branches only.
+
 ## `MultiTask`
 
 The `MultiTask` block extends `BatchSplit` by enabling dynamic batch splitting based on `task_ids` provided to the `forward` method.
@@ -274,6 +282,9 @@ output1, output2 = model(**input_ids)
 print("STS-B adapter output:", output1[0].item())
 print("MRPC adapter output:", bool(torch.argmax(output2[0]).item()))
 ```
+
+Use `ac.Parallel(None, "k")` to run each input through both the base model and adapter `k`.
+With flexible prediction heads, select the heads for the two branches explicitly.
 
 ## Output averaging
 

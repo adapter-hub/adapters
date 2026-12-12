@@ -44,7 +44,13 @@ class AdapterCompositionBlock(Sequence):
         return max([(b.parallel_channels if isinstance(b, AdapterCompositionBlock) else 1) for b in self.children])
 
     def flatten(self) -> Set[str]:
-        return set(itertools.chain(*[[b] if isinstance(b, str) else b.flatten() for b in self.children]))
+        return set(
+            itertools.chain.from_iterable([b] if isinstance(b, str) else b.flatten() for b in self if b is not None)
+        )
+
+    @property
+    def has_identity_branch(self) -> bool:
+        return isinstance(self, (BatchSplit, Parallel)) and None in self.children
 
     def _get_save_kwargs(self):
         return None
@@ -73,7 +79,7 @@ class AdapterCompositionBlock(Sequence):
 
 
 class Parallel(AdapterCompositionBlock):
-    def __init__(self, *parallel_adapters: List[str]):
+    def __init__(self, *parallel_adapters: Union[AdapterCompositionBlock, str, None]):
         """
         Can be used to perform inference for multiple tasks (i.e., adapters) in parallel (for the same input).
 
@@ -125,7 +131,7 @@ class Split(AdapterCompositionBlock):
 class BatchSplit(AdapterCompositionBlock):
     def __init__(
         self,
-        *split_adapters: List[Union[AdapterCompositionBlock, str]],
+        *split_adapters: Union[AdapterCompositionBlock, str, None],
         batch_sizes: Union[List[int], int],
     ):
         super().__init__(*split_adapters)
@@ -213,6 +219,8 @@ def validate_composition(adapter_composition: AdapterCompositionBlock, level=0, 
                     f"Models of type {model_type} don't support adapter composition using {block_type.__name__}."
                 )
         for child in adapter_composition:
+            if child is None and isinstance(adapter_composition, (Parallel, BatchSplit)) and level == 0:
+                continue
             if not type(child) in ALLOWED_NESTINGS[type(adapter_composition)]:
                 raise ValueError(f"Adapter setup is invalid. Cannot nest {child} in {adapter_composition}")
             # recursively validate children
@@ -266,6 +274,10 @@ def parse_heads_from_composition(adapter_composition, reference_heads: list = No
     final_block = adapter_composition
     if isinstance(final_block, Stack):
         final_block = final_block.children[-1]
+
+    if isinstance(final_block, AdapterCompositionBlock) and final_block.has_identity_branch:
+        # A base-model branch has no associated prediction head.
+        return None
 
     if isinstance(final_block, str) and (reference_heads is None or final_block in reference_heads):
         return final_block
