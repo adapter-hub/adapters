@@ -6,7 +6,7 @@ import adapters
 from adapters import IA3Config, LoRAConfig, PrefixTuningConfig, SeqBnConfig
 from adapters.composition import Average, BatchSplit, Fuse, MultiTask, Parallel, Split, Stack, parse_composition
 from tests.test_methods.method_test_impl.utils import ids_tensor
-from transformers import BertConfig, BertForSequenceClassification
+from transformers import BertConfig, BertForSequenceClassification, BertModel
 from transformers.testing_utils import require_torch, torch_device
 
 
@@ -263,6 +263,43 @@ class AdapterCompositionTest(unittest.TestCase):
         inputs["input_ids"] = ids_tensor((2, 128), 1000)
         logits = model(**inputs).logits
         self.assertEqual(logits.shape, (2, 2))
+
+
+@require_torch
+class IdentityBranchTest(unittest.TestCase):
+    def test_outputs_match_separate_forwards(self):
+        config = BertConfig(hidden_size=16, num_hidden_layers=2, num_attention_heads=4, intermediate_size=32)
+        inputs = torch.tensor([[1, 2, 3], [3, 4, 5]])
+        for adapter_config in (SeqBnConfig(), LoRAConfig(init_weights="bert"), IA3Config(init_weights="bert")):
+            with self.subTest(adapter=type(adapter_config).__name__):
+                model = BertModel(config).eval()
+                adapters.init(model)
+                base = model(inputs).last_hidden_state.detach()
+                model.add_adapter("a", config=adapter_config, set_active=True)
+                adapted = model(inputs).last_hidden_state.detach()
+                self.assertFalse(torch.allclose(base, adapted))
+                for names, outputs in [((None, "a"), (base, adapted)), (("a", None), (adapted, base))]:
+                    for setup, expected in [
+                        (Parallel(*names), torch.cat(outputs)),
+                        (BatchSplit(*names, batch_sizes=1), torch.cat([outputs[0][:1], outputs[1][1:]])),
+                    ]:
+                        with self.subTest(setup=setup):
+                            model.set_active_adapters(type(setup).from_dict(setup.to_dict()))
+                            actual = model(inputs).last_hidden_state
+                            torch.testing.assert_close(actual, expected, atol=1e-6, rtol=1e-5)
+
+                model.set_active_adapters(Parallel(None, None))
+                torch.testing.assert_close(model(inputs).last_hidden_state, torch.cat([base, base]))
+
+    def test_unsupported_identity_branch(self):
+        with self.assertRaises(ValueError):
+            parse_composition(Stack("a", Parallel("b", None)))
+
+        model = BertModel(BertConfig(hidden_size=16, num_hidden_layers=1, num_attention_heads=4, intermediate_size=32))
+        adapters.init(model)
+        model.add_adapter("prefix", config=PrefixTuningConfig(prefix_length=2))
+        with self.assertRaisesRegex(ValueError, "identity branches"):
+            model.set_active_adapters(Parallel("prefix", None))
 
 
 class PrefixTuningCompositionTest(AdapterCompositionTest):

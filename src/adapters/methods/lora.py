@@ -771,6 +771,7 @@ class LoRALinear(LoRALayer, ComposableAdapterLayerBase):
         MultiTask,
     ]
     allow_multi_parallelize = True
+    supports_identity_branches = True
 
     def __init__(
         self,
@@ -956,21 +957,20 @@ class LoRALinear(LoRALayer, ComposableAdapterLayerBase):
             adapter_setup = self.get_active_setup()
             if adapter_setup is not None:
                 state = LoRAState(input_states, None, layer_output, None)
-                state = self.compose(adapter_setup, state)
-                _, hidden_states, layer_output, last = state
-
-                last_lora = self.loras[last]
-
-                # we check if the last_lora module has 'm', if so then we're using dora
-                if last_lora.use_dora:
-                    norm = compute_dora_norm(self.weight, last_lora.delta_w)
-                    layer_output = compute_dora_deltaw(layer_output, hidden_states, last_lora.m, norm)
-                else:
-                    layer_output = last_lora.com(
-                        layer_output, hidden_states, scaling=1.0
-                    )  # scaling already applied in compose
+                layer_output = self._compose_branch_outputs(adapter_setup, state, self._forward_branch)
 
         return layer_output
+
+    def _forward_branch(self, adapter_setup, state):
+        if adapter_setup is None:
+            return state.layer_output
+
+        _, hidden_states, layer_output, last = self.compose(adapter_setup, state)
+        last_lora = self.loras[last]
+        if last_lora.use_dora:
+            norm = compute_dora_norm(self.weight, last_lora.delta_w)
+            return compute_dora_deltaw(layer_output, hidden_states, last_lora.m, norm)
+        return last_lora.com(layer_output, hidden_states, scaling=1.0)  # scaling already applied in compose
 
 
 class LoRALinearTorch(LoRALinear, nn.Linear):

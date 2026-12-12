@@ -28,6 +28,7 @@ class AdapterLayerBase(metaclass=ABCMeta):
     """
 
     adapter_modules_name = ""
+    supports_identity_branches = False
 
     @property
     def adapter_modules(self) -> Collection:
@@ -43,6 +44,10 @@ class AdapterLayerBase(metaclass=ABCMeta):
         assert idx == layer_idx
         setattr(self, "_layer_idx", idx)
 
+    def check_identity_support(self, active_names):
+        if not self.supports_identity_branches and not active_names.isdisjoint(self.adapter_modules):
+            raise ValueError(f"{self.__class__.__name__} does not support identity branches in adapter compositions.")
+
     def get_active_setup(self):
         if hasattr(self, "adapters_config"):
             # First check current context before falling back to defined setup
@@ -56,10 +61,17 @@ class AdapterLayerBase(metaclass=ABCMeta):
         skip_adapters = adapter_setup is None or (
             self.adapters_config.skip_layers is not None and self.layer_idx in self.adapters_config.skip_layers
         )
-        if not skip_adapters and (len(set(self.adapter_modules.keys()) & adapter_setup.flatten()) > 0):
-            return adapter_setup
-        else:
+        if skip_adapters:
             return None
+        active_names = adapter_setup.flatten()
+        if not active_names and adapter_setup.has_identity_branch and self.supports_identity_branches:
+            # An all-base Parallel still has to replicate the batch.
+            return adapter_setup
+        if active_names.isdisjoint(self.adapter_modules):
+            return None
+        if adapter_setup.has_identity_branch:
+            self.check_identity_support(active_names)
+        return adapter_setup
 
     def _store_gating_score(self, adapter_name, gating_score):
         context = ForwardContext.get_context()
@@ -419,10 +431,7 @@ class ComposableAdapterLayerBase(AdapterLayerBase):
             return state
         raise NotImplementedError()
 
-    def compose_batch_split(self, adapter_setup: BatchSplit, state: NamedTuple, lvl: int = 0):
-        """
-        For splitting to multiple adapters along the batch size dimension.
-        """
+    def _check_batch_sizes(self, adapter_setup: BatchSplit, state: NamedTuple):
         if sum(adapter_setup.batch_sizes) != self._bsz(state):
             raise IndexError(
                 "The given batch has a size of {} which is not equal to the sum of batch_sizes {}".format(
@@ -430,6 +439,11 @@ class ComposableAdapterLayerBase(AdapterLayerBase):
                 )
             )
 
+    def compose_batch_split(self, adapter_setup: BatchSplit, state: NamedTuple, lvl: int = 0):
+        """
+        For splitting to multiple adapters along the batch size dimension.
+        """
+        self._check_batch_sizes(adapter_setup, state)
         state = self.pre_block(adapter_setup, state)
 
         # sequentially feed different parts of the blown-up batch into different adapters
@@ -487,12 +501,7 @@ class ComposableAdapterLayerBase(AdapterLayerBase):
         final_state = self.vslice(inter_state, ordering_idx.argsort())
         return final_state
 
-    def compose_parallel(self, adapter_setup: Parallel, state: NamedTuple, lvl: int = 0):
-        """
-        For parallel execution of the adapters on the same input. This means that the input is repeated N times before
-        feeding it to the adapters (where N is the number of adapters).
-        """
-
+    def _parallelize(self, adapter_setup: Parallel, state: NamedTuple):
         context = ForwardContext.get_context()
         if not context.adapters_parallelized:
             orig_batch_size = self._bsz(state)
@@ -516,6 +525,36 @@ class ComposableAdapterLayerBase(AdapterLayerBase):
             else:
                 orig_batch_size = bsz // adapter_setup.parallel_channels
 
+        return state, orig_batch_size
+
+    def _compose_branch_outputs(self, adapter_setup, state, forward_branch):
+        """Finish each branch separately when a batch mixes adapted and base-model outputs."""
+        if adapter_setup is None or not adapter_setup.has_identity_branch:
+            return forward_branch(adapter_setup, state)
+
+        if isinstance(adapter_setup, Parallel):
+            state, size = self._parallelize(adapter_setup, state)
+            sizes = [size] * len(adapter_setup)
+        else:
+            self._check_batch_sizes(adapter_setup, state)
+            sizes = adapter_setup.batch_sizes
+
+        outputs = []
+        start = 0
+        for child, size in zip(adapter_setup, sizes):
+            branch = Stack(child) if isinstance(child, str) else child
+            if branch and branch.flatten().isdisjoint(self.adapter_modules):
+                branch = None
+            outputs.append(forward_branch(branch, self.vslice(state, slice(start, start + size))))
+            start += size
+        return torch.cat(outputs, dim=0)
+
+    def compose_parallel(self, adapter_setup: Parallel, state: NamedTuple, lvl: int = 0):
+        """
+        For parallel execution of the adapters on the same input. This means that the input is repeated N times before
+        feeding it to the adapters (where N is the number of adapters).
+        """
+        state, orig_batch_size = self._parallelize(adapter_setup, state)
         state = self.pre_block(adapter_setup, state)
 
         # sequentially feed different parts of the blown-up batch into different adapters

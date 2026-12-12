@@ -661,12 +661,17 @@ class ModelAdaptersMixin(PushAdapterToHubMixin, ABC):
         """
         adapter_setup = parse_composition(adapter_setup, model_type=self.config.model_type)
         if adapter_setup:
-            for adapter_name in adapter_setup.flatten():
+            active_names = adapter_setup.flatten()
+            for adapter_name in active_names:
                 if adapter_name not in self.adapters_config.adapters:
                     raise ValueError(
                         f"No adapter with name '{adapter_name}' found. Please make sure that all specified adapters"
                         " are correctly loaded."
                     )
+            if adapter_setup.has_identity_branch:
+                for module in self.modules():
+                    if isinstance(module, AdapterLayerBase) and module.layer_idx not in (skip_layers or ()):
+                        module.check_identity_support(active_names)
 
         # Make sure LoRA is reset
         self.reset_adapter()
