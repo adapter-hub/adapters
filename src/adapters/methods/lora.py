@@ -368,8 +368,10 @@ class Vera(nn.Module):
     @property
     def delta_w(self) -> torch.Tensor:
         parameters = ForwardContext.get_context().shared_parameters[self.name]
-        lora_A = parameters["lora_A"]
-        lora_B = parameters["lora_B"]
+        # Each projection uses a view of the same frozen matrices. For example,
+        # grouped-query attention has fewer key/value rows than query rows.
+        lora_A = parameters["lora_A"][: self.lora_A_shape[0], : self.lora_A_shape[1]]
+        lora_B = parameters["lora_B"][: self.lora_B_shape[0], : self.lora_B_shape[1]]
         return self.vera_B @ lora_B @ self.vera_D @ lora_A
 
     def com(self, weights: torch.Tensor, added: torch.Tensor, scaling=None) -> torch.Tensor:
@@ -383,17 +385,13 @@ class Vera(nn.Module):
         return weights - added * self.scaling
 
     def forward(self, hidden_states: Optional[torch.Tensor], layer_input: torch.Tensor):
-        parameters = ForwardContext.get_context().shared_parameters[self.name]
-        lora_A = parameters["lora_A"]
-        lora_B = parameters["lora_B"]
-
         if hidden_states is None:
             hidden_states = layer_input
 
         if getattr(self, "lora_dropout"):
             hidden_states = self.lora_dropout(hidden_states)
 
-        hidden_states = hidden_states @ torch.t(self.vera_B @ lora_B @ self.vera_D @ lora_A)
+        hidden_states = hidden_states @ torch.t(self.delta_w)
 
         if self.use_gating:
             gate = torch.sigmoid(self.gate(layer_input))
@@ -546,12 +544,10 @@ class LoRALayer(AdapterLayerBase):
             if lora_config.composition_mode == "add":
                 if isinstance(lora_config.vera_d, float) or isinstance(lora_config.vera_b, float):
                     lora_cls = Vera
-                    if adapter_name not in self.adapters_config._vera_init_shapes:
-                        lora_A_shape, lora_B_shape = self._get_lora_shapes(lora_config)
-                        self.adapters_config._vera_init_shapes[adapter_name] = {
-                            "lora_A_shape": lora_A_shape,
-                            "lora_B_shape": lora_B_shape,
-                        }
+                    lora_A_shape, lora_B_shape = self._get_lora_shapes(lora_config)
+                    shared_shapes = self.adapters_config._vera_init_shapes.setdefault(adapter_name, {})
+                    for key, shape in (("lora_A_shape", lora_A_shape), ("lora_B_shape", lora_B_shape)):
+                        shared_shapes[key] = tuple(map(max, shared_shapes.get(key, shape), shape))
                 else:
                     lora_cls = LoRA
                 lora_cls = lora_cls if not isinstance(lora_config, MTLLoRAConfig) else MTLLoRA

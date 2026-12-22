@@ -773,7 +773,7 @@ class ModelAdaptersMixin(PushAdapterToHubMixin, ABC):
                         )
 
                 # Next, init the shared parameters of Vera
-                shapes_info = self.adapters_config._vera_init_shapes[adapter_name]
+                shapes_info = self.adapters_config._vera_init_shapes.pop(adapter_name)
                 lora_A_shape = shapes_info["lora_A_shape"]
                 lora_B_shape = shapes_info["lora_B_shape"]
                 self.base_model.shared_parameters[adapter_name] = init_shared_vera_parameters(
