@@ -8,6 +8,7 @@ import torch
 import adapters
 from adapters import ADAPTER_MODEL_MAPPING, AdapterSetup, AdapterTrainer
 from adapters.heads import CausalLMHead
+from adapters.methods.lora import LoRALayer
 from adapters.utils import WEIGHTS_NAME
 from adapters.wrappers import load_model
 from transformers import TrainingArguments
@@ -357,6 +358,11 @@ class AdapterMethodBaseTestMixin:
         model.eval()
         model.add_adapter("test_lora", config=adapter_config)
         model.to(torch_device)
+        layers = [
+            module for module in model.modules() if isinstance(module, LoRALayer) and "test_lora" in module.loras
+        ]
+        self.assertTrue(layers)
+        self.assertTrue(all(not layer.merged for layer in layers))
 
         input_data = self.get_input_samples(config=model.config)
 
@@ -367,6 +373,7 @@ class AdapterMethodBaseTestMixin:
         # forward in merged mode
         model.set_active_adapters(None)
         model.merge_adapter("test_lora")
+        self.assertTrue(all(layer.merged == "test_lora" for layer in layers))
         model.to(torch_device)
         model.eval()
         output_2 = model(**input_data)
@@ -380,6 +387,11 @@ class AdapterMethodBaseTestMixin:
         model.eval()
         model.add_adapter("test_lora", config=adapter_config)
         model.to(torch_device)
+        layers = [
+            module for module in model.modules() if isinstance(module, LoRALayer) and "test_lora" in module.loras
+        ]
+        self.assertTrue(layers)
+        self.assertTrue(all(not layer.merged for layer in layers))
 
         input_data = self.get_input_samples(config=model.config)
 
@@ -388,7 +400,9 @@ class AdapterMethodBaseTestMixin:
 
         # merge & reset
         model.merge_adapter("test_lora")
+        self.assertTrue(all(layer.merged == "test_lora" for layer in layers))
         model.reset_adapter()
+        self.assertTrue(all(not layer.merged for layer in layers))
 
         # after merging
         output_2 = model(**input_data)
