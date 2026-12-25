@@ -1,15 +1,17 @@
 import pytest
 import torch
-from transformers import BertConfig, BertModel
 
 import adapters
 from adapters import AutoAdapterModel, DoRAConfig, DvoRAConfig, LoRAConfig, VeraConfig
 from adapters.methods.lora import LoRALayer
+from transformers import BertConfig, BertModel
 
 
 def _model(wrapped):
     torch.manual_seed(0)
-    config = BertConfig(vocab_size=32, hidden_size=16, num_hidden_layers=2, num_attention_heads=2, intermediate_size=32)
+    config = BertConfig(
+        vocab_size=32, hidden_size=16, num_hidden_layers=2, num_attention_heads=2, intermediate_size=32
+    )
     if wrapped:
         model = AutoAdapterModel.from_config(config)
     else:
