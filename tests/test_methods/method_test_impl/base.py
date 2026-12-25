@@ -358,7 +358,9 @@ class AdapterMethodBaseTestMixin:
         model.eval()
         model.add_adapter("test_lora", config=adapter_config)
         model.to(torch_device)
-        layers = [module for module in model.modules() if isinstance(module, LoRALayer) and "test_lora" in module.loras]
+        layers = [
+            module for module in model.modules() if isinstance(module, LoRALayer) and "test_lora" in module.loras
+        ]
         self.assertTrue(layers)
         self.assertTrue(all(not layer.merged for layer in layers))
 
@@ -385,7 +387,9 @@ class AdapterMethodBaseTestMixin:
         model.eval()
         model.add_adapter("test_lora", config=adapter_config)
         model.to(torch_device)
-        layers = [module for module in model.modules() if isinstance(module, LoRALayer) and "test_lora" in module.loras]
+        layers = [
+            module for module in model.modules() if isinstance(module, LoRALayer) and "test_lora" in module.loras
+        ]
         self.assertTrue(layers)
         self.assertTrue(all(not layer.merged for layer in layers))
 
