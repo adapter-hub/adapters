@@ -955,12 +955,16 @@ class ModelAdaptersMixin(PushAdapterToHubMixin, ABC):
         """
         Deletes the adapter with the specified name from the model.
 
+        A merged LoRA adapter must be reset with `reset_adapter()` before deletion.
+
         Args:
             adapter_name (str): The name of the adapter.
         """
         if adapter_name not in self.adapters_config:
             logger.info("No adapter '%s' found for deletion. Skipping.", adapter_name)
             return
+        if any(isinstance(module, LoRALayer) and module.merged == adapter_name for module in self.modules()):
+            raise ValueError(f"Cannot delete merged adapter '{adapter_name}'. Call reset_adapter() first.")
         self.apply_to_adapter_layers(lambda i, layer: layer.delete_adapter(adapter_name))
         self.apply_to_basemodel_childs(lambda i, child: child.delete_adapter(adapter_name))
         del self.adapters_config.adapters[adapter_name]
